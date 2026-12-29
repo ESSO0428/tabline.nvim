@@ -34,6 +34,7 @@ function M.toggle_show_all_buffers()
   local data = vim.t.tabline_data
   data.show_all_buffers = not data.show_all_buffers
   vim.t.tabline_data = data
+  M.store_session_data()
   vim.cmd([[redrawtabline]])
 end
 
@@ -125,6 +126,7 @@ function M._new_tab_data(tabnr)
     end
 
     vim.fn.settabvar(tabnr, 'tabline_data', { name = min .. "", show_all_buffers = true, allowed_buffers = {} })
+    M.store_session_data()
   end
 end
 
@@ -143,6 +145,7 @@ function M.tab_rename(name)
   local data = vim.t.tabline_data
   data.name = name
   vim.t.tabline_data = data
+  M.store_session_data()
   vim.cmd([[redrawtabline]])
 end
 
@@ -472,6 +475,7 @@ function M._current_tab(tab)
     return vim.t.tabline_data
   else
     vim.t.tabline_data = tab
+    M.store_session_data()
   end
 end
 
@@ -480,6 +484,7 @@ function M.clear_bind_buffers()
   data.allowed_buffers = {}
   data.show_all_buffers = true
   vim.t.tabline_data = data
+  M.store_session_data()
   vim.cmd([[redrawtabline]])
 end
 
@@ -501,6 +506,7 @@ function M._bind_buffers(args)
   data.allowed_buffers = filelist
   data.show_all_buffers = false
   vim.t.tabline_data = data
+  M.store_session_data()
   vim.cmd([[redrawtabline]])
 end
 
@@ -726,7 +732,12 @@ function M.tabline_tabs(opt)
     end
   end
   line = M.format_tabs(tabs)
-  M.store_session_data()
+  -- Only rewrite the session data when the tab layout changed (new, closed or moved tabs);
+  -- tab data edits store it themselves. Encoding it on every redraw was wasted work.
+  local layout = table.concat(vim.api.nvim_list_tabpages(), ",")
+  if layout ~= M._stored_tab_layout then
+    M.store_session_data()
+  end
   return line
   -- local line = '%=%#TabLineFill#%999X' .. '%#tabline_a_to_c#' .. opt.section_right .. '%#tabline_a_normal#' .. ' '
   --                  .. vim.fn.tabpagenr() .. '/' .. vim.fn.tabpagenr('$') .. ' '
@@ -739,6 +750,7 @@ function M.store_session_data()
     data[i] = vim.fn.gettabvar(i, "tabline_data")
   end
   vim.g.Tabline_session_data = vim.fn.json_encode(data)
+  M._stored_tab_layout = table.concat(vim.api.nvim_list_tabpages(), ",")
 end
 
 function M.on_session_load_post()
@@ -753,37 +765,42 @@ function M.on_session_load_post()
   vim.cmd([[redrawtabline]])
 end
 
+-- Colors the derived groups were last built from; nil forces a rebuild (ColorScheme)
+local highlight_signature = nil
+
+function M.reset_highlights()
+  highlight_signature = nil
+end
+
+-- Builds the bold/italic and separator groups from tabline_{a,b,c}_normal. Called on every
+-- redraw, so it only runs :highlight when the source colors changed or the groups were cleared;
+-- re-setting 12 groups each time made every redraw slow.
 function M.highlight_groups()
   create_cterm_colors = not vim.go.termguicolors
-  local fg, bg
-  fg = M.extract_highlight_colors("tabline_b_normal", "fg")
-  bg = M.extract_highlight_colors("tabline_b_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "bold" }, "b_normal_bold")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "italic" }, "b_normal_italic")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "bold,italic" }, "b_normal_bold_italic")
-  fg = M.extract_highlight_colors("tabline_a_normal", "fg")
-  bg = M.extract_highlight_colors("tabline_a_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "bold" }, "a_normal_bold")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "italic" }, "a_normal_italic")
-  M.create_component_highlight_group({ bg = bg, fg = fg, gui = "bold,italic" }, "a_normal_bold_italic")
-  fg = M.extract_highlight_colors("tabline_a_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_b_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "a_to_b")
-  fg = M.extract_highlight_colors("tabline_b_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_a_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "b_to_a")
-  fg = M.extract_highlight_colors("tabline_b_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_c_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "b_to_c")
-  fg = M.extract_highlight_colors("tabline_c_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_b_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "c_to_b")
-  fg = M.extract_highlight_colors("tabline_a_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_c_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "a_to_c")
-  fg = M.extract_highlight_colors("tabline_c_normal", "bg")
-  bg = M.extract_highlight_colors("tabline_a_normal", "bg")
-  M.create_component_highlight_group({ bg = bg, fg = fg }, "c_to_a")
+  local a = M.extract_highlight_colors("tabline_a_normal") or {}
+  local b = M.extract_highlight_colors("tabline_b_normal") or {}
+  local c = M.extract_highlight_colors("tabline_c_normal") or {}
+  local signature = table.concat({
+    tostring(a.fg), tostring(a.bg), tostring(b.fg), tostring(b.bg), tostring(c.fg), tostring(c.bg),
+    tostring(create_cterm_colors),
+  }, ",")
+  if signature == highlight_signature and vim.fn.hlexists("tabline_a_normal_bold") == 1 then
+    return
+  end
+  highlight_signature = signature
+
+  M.create_component_highlight_group({ bg = b.bg, fg = b.fg, gui = "bold" }, "b_normal_bold")
+  M.create_component_highlight_group({ bg = b.bg, fg = b.fg, gui = "italic" }, "b_normal_italic")
+  M.create_component_highlight_group({ bg = b.bg, fg = b.fg, gui = "bold,italic" }, "b_normal_bold_italic")
+  M.create_component_highlight_group({ bg = a.bg, fg = a.fg, gui = "bold" }, "a_normal_bold")
+  M.create_component_highlight_group({ bg = a.bg, fg = a.fg, gui = "italic" }, "a_normal_italic")
+  M.create_component_highlight_group({ bg = a.bg, fg = a.fg, gui = "bold,italic" }, "a_normal_bold_italic")
+  M.create_component_highlight_group({ bg = b.bg, fg = a.bg }, "a_to_b")
+  M.create_component_highlight_group({ bg = a.bg, fg = b.bg }, "b_to_a")
+  M.create_component_highlight_group({ bg = c.bg, fg = b.bg }, "b_to_c")
+  M.create_component_highlight_group({ bg = b.bg, fg = c.bg }, "c_to_b")
+  M.create_component_highlight_group({ bg = c.bg, fg = a.bg }, "a_to_c")
+  M.create_component_highlight_group({ bg = a.bg, fg = c.bg }, "c_to_a")
 end
 
 function M.mod(a, b)
@@ -960,6 +977,9 @@ function M.setup(opts)
     command! TablineToggleShowAllBuffers lua require('tabline').toggle_show_all_buffers()
 
     autocmd SessionLoadPost * lua require'tabline'.on_session_load_post()
+    autocmd ColorScheme * lua require'tabline'.reset_highlights()
+    autocmd User SessionSavePre lua require'tabline'.store_session_data()
+    autocmd VimLeavePre * lua require'tabline'.store_session_data()
 
   ]])
 
